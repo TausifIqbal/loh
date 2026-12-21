@@ -26,9 +26,7 @@ include { getGenomeAttribute      } from './subworkflows/local/utils_nfcore_bafl
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
-// TODO nf-core: Remove this line if you don't need a FASTA file
-//   This is an example of how to use getGenomeAttribute() to fetch parameters
-//   from igenomes.config using `--genome`
+// Reference FASTA can also be supplied through iGenomes using `--genome`
 params.fasta = getGenomeAttribute('fasta')
 
 /*
@@ -52,6 +50,8 @@ workflow NFCORE_BAFLOH {
     //
     BAFLOH (
         samplesheet,
+        params.fasta,
+        params.fasta_fai,
         params.multiqc_config,
         params.multiqc_logo,
         params.multiqc_methods_description,

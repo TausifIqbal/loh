@@ -3,12 +3,19 @@
     IMPORT MODULES / SUBWORKFLOWS / FUNCTIONS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
-include { FASTQC                 } from '../modules/nf-core/fastqc/main'
-include { MULTIQC                } from '../modules/nf-core/multiqc/main'
 include { paramsSummaryMap       } from 'plugin/nf-schema'
 include { paramsSummaryMultiqc   } from '../subworkflows/nf-core/utils_nfcore_pipeline'
 include { softwareVersionsToYAML } from '../subworkflows/nf-core/utils_nfcore_pipeline'
 include { methodsDescriptionText } from '../subworkflows/local/utils_nfcore_bafloh_pipeline'
+include { MULTIQC                } from '../modules/nf-core/multiqc/main'
+include { BCFTOOLS_MPILEUP as BCFTOOLS_MPILEUP_GERMLINE } from '../modules/nf-core/bcftools/mpileup/main'
+include { BCFTOOLS_MPILEUP as BCFTOOLS_MPILEUP_NORMAL   } from '../modules/nf-core/bcftools/mpileup/main'
+include { BCFTOOLS_MPILEUP as BCFTOOLS_MPILEUP_TUMOR    } from '../modules/nf-core/bcftools/mpileup/main'
+include { BCFTOOLS_VIEW as BCFTOOLS_VIEW_HET            } from '../modules/nf-core/bcftools/view/main'
+include { BCFTOOLS_MERGE                                } from '../modules/nf-core/bcftools/merge/main'
+include { BCFTOOLS_QUERY                                } from '../modules/nf-core/bcftools/query/main'
+include { ALLELE_COUNTS_TSV                             } from '../modules/local/allele_counts_tsv/main'
+include { PLOT_BAF                                      } from '../modules/local/plot_baf/main'
 
 /*
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -19,7 +26,9 @@ include { methodsDescriptionText } from '../subworkflows/local/utils_nfcore_bafl
 workflow BAFLOH {
 
     take:
-    ch_samplesheet // channel: samplesheet read in from --input
+    ch_samplesheet // channel: [ meta, bam ] read in from --input
+    fasta          //     path: reference FASTA
+    fasta_fai      //     path: reference FASTA index (.fai)
     multiqc_config
     multiqc_logo
     multiqc_methods_description
@@ -29,11 +38,79 @@ workflow BAFLOH {
 
     def ch_versions = channel.empty()
     def ch_multiqc_files = channel.empty()
+    def ch_fasta = channel.value([ [ id: 'fasta' ], file(fasta, checkIfExists: true), file(fasta_fai, checkIfExists: true) ])
+
     //
-    // MODULE: Run FastQC
+    // Pair normal and tumor samples of each patient
     //
-    FASTQC(ch_samplesheet)
-    ch_multiqc_files = ch_multiqc_files.mix(FASTQC.out.zip.map{ _meta, file -> file })
+    def ch_branched = ch_samplesheet.branch { meta, _bam ->
+        normal: meta.status == 0
+        tumor:  meta.status == 1
+    }
+    def ch_normal_by_patient = ch_branched.normal.map { meta, bam -> [ meta.patient, meta, bam ] }
+    def ch_tumor_by_patient  = ch_branched.tumor.map  { meta, bam -> [ meta.patient, meta, bam ] }
+    def ch_pairs = ch_normal_by_patient
+        .join(ch_tumor_by_patient, failOnDuplicate: true, failOnMismatch: true)
+        .map { patient, norm_meta, norm_bam, tum_meta, tum_bam ->
+            [
+                [ id: "${patient}_${tum_meta.sample}", patient: patient, normal_sample: norm_meta.sample, tumor_sample: tum_meta.sample ],
+                norm_bam,
+                tum_bam
+            ]
+        }
+
+    //
+    // MODULE: Call variants on the normal sample and keep biallelic heterozygous SNPs
+    //
+    def ch_germline_in = ch_pairs.map { meta, norm_bam, _tum_bam ->
+        [ meta + [ id: "${meta.id}_normal", pair_id: meta.id ], norm_bam, [], [] ]
+    }
+    BCFTOOLS_MPILEUP_GERMLINE(ch_germline_in, ch_fasta, false)
+    BCFTOOLS_VIEW_HET(
+        BCFTOOLS_MPILEUP_GERMLINE.out.vcf.map { meta, vcf -> [ meta, vcf, [] ] },
+        [], [], []
+    )
+    def ch_het_sites = BCFTOOLS_VIEW_HET.out.vcf.map { meta, vcf -> [ meta.pair_id, vcf ] }
+
+    //
+    // MODULE: Pile up normal and tumor reads at the normal het SNP sites
+    //
+    def ch_allele_in = ch_pairs
+        .map { meta, norm_bam, tum_bam -> [ meta.id, meta, norm_bam, tum_bam ] }
+        .join(ch_het_sites)
+        .map { _id, meta, norm_bam, tum_bam, het_vcf -> [ meta, norm_bam, tum_bam, het_vcf ] }
+
+    BCFTOOLS_MPILEUP_NORMAL(
+        ch_allele_in.map { meta, norm_bam, _tum_bam, het_vcf -> [ meta + [ id: "${meta.id}_normal", pair_id: meta.id ], norm_bam, het_vcf, het_vcf ] },
+        ch_fasta,
+        false
+    )
+    BCFTOOLS_MPILEUP_TUMOR(
+        ch_allele_in.map { meta, _norm_bam, tum_bam, het_vcf -> [ meta + [ id: "${meta.id}_tumor", pair_id: meta.id ], tum_bam, het_vcf, het_vcf ] },
+        ch_fasta,
+        false
+    )
+
+    //
+    // MODULE: Merge normal and tumor pileups into one joint VCF and extract allele depths
+    //
+    def ch_merge_in = BCFTOOLS_MPILEUP_NORMAL.out.vcf.join(BCFTOOLS_MPILEUP_NORMAL.out.index)
+        .mix(BCFTOOLS_MPILEUP_TUMOR.out.vcf.join(BCFTOOLS_MPILEUP_TUMOR.out.index))
+        .map { meta, vcf, tbi -> [ meta.pair_id, vcf, tbi ] }
+        .groupTuple(size: 2)
+        .map { pair_id, vcfs, tbis -> [ [ id: pair_id ], vcfs, tbis, [] ] }
+    BCFTOOLS_MERGE(ch_merge_in, ch_fasta)
+    BCFTOOLS_QUERY(
+        BCFTOOLS_MERGE.out.vcf.map { meta, vcf -> [ meta, vcf, [] ] },
+        [], [], []
+    )
+
+    //
+    // MODULE: Add the header to the allele counts and compute BAF/LOH plots
+    //
+    ALLELE_COUNTS_TSV(BCFTOOLS_QUERY.out.output)
+    PLOT_BAF(ALLELE_COUNTS_TSV.out.tsv)
+    ch_versions = ch_versions.mix(ALLELE_COUNTS_TSV.out.versions, PLOT_BAF.out.versions)
 
     //
     // Collate and save software versions
