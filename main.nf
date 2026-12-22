@@ -52,9 +52,6 @@ workflow NFCORE_BAFLOH {
         samplesheet,
         params.fasta,
         params.fasta_fai,
-        params.multiqc_config,
-        params.multiqc_logo,
-        params.multiqc_methods_description,
         params.outdir,
     )
     emit:

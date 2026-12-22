@@ -3,40 +3,6 @@
     "homePage": "https://github.com/nf-core/bafloh",
     "repos": {
         "https://github.com/nf-core/modules.git": {
-            "modules": {
-                "nf-core": {
-                    "bcftools/call": {
-                        "branch": "master",
-                        "git_sha": "b489eb2587cb508cc9eef65c53f04f7419b5f6d9",
-                        "installed_by": ["modules"]
-                    },
-                    "bcftools/merge": {
-                        "branch": "master",
-                        "git_sha": "b489eb2587cb508cc9eef65c53f04f7419b5f6d9",
-                        "installed_by": ["modules"]
-                    },
-                    "bcftools/mpileup": {
-                        "branch": "master",
-                        "git_sha": "b489eb2587cb508cc9eef65c53f04f7419b5f6d9",
-                        "installed_by": ["modules"]
-                    },
-                    "bcftools/query": {
-                        "branch": "master",
-                        "git_sha": "b489eb2587cb508cc9eef65c53f04f7419b5f6d9",
-                        "installed_by": ["modules"]
-                    },
-                    "bcftools/view": {
-                        "branch": "master",
-                        "git_sha": "b489eb2587cb508cc9eef65c53f04f7419b5f6d9",
-                        "installed_by": ["modules"]
-                    },
-                    "multiqc": {
-                        "branch": "master",
-                        "git_sha": "98403d15b0e50edae1f3fec5eae5e24982f1fade",
-                        "installed_by": ["modules"]
-                    }
-                }
-            },
             "subworkflows": {
                 "nf-core": {
                     "utils_nextflow_pipeline": {
