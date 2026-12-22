@@ -16,12 +16,28 @@ include { BCFTOOLS_MERGE                                } from '../modules/nf-co
 include { BCFTOOLS_QUERY                                } from '../modules/nf-core/bcftools/query/main'
 include { ALLELE_COUNTS_TSV                             } from '../modules/local/allele_counts_tsv/main'
 include { PLOT_BAF                                      } from '../modules/local/plot_baf/main'
+include { EXTRACT_SNPS                                  } from '../modules/local/extract_snps/main'
+include { CALCULATE_LOH                                 } from '../modules/local/calculate_loh/main'
+include { PLOT_LOH                                      } from '../modules/local/plot_loh/main'
 
 /*
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     RUN MAIN WORKFLOW
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
+
+//
+// Find the BAI index next to a BAM, as sample.bai or sample.bam.bai
+// Nextflow stages only the BAM, so the index is passed to processes as a separate input
+//
+def bamIndex(bam) {
+    def index = [ bam.resolveSibling(bam.name.replaceFirst(/\.bam$/, '.bai')), bam.resolveSibling("${bam.name}.bai") ]
+        .find { candidate -> candidate.exists() }
+    if (!index) {
+        error("No BAM index found for '${bam}'")
+    }
+    return index
+}
 
 workflow BAFLOH {
 
@@ -59,6 +75,28 @@ workflow BAFLOH {
             ]
         }
 
+    //
+    // MODULE: Extract SNP allele depths for each pair, one run per contig listed in the reference index
+    //
+    def ch_chroms = channel.fromPath(fasta_fai, checkIfExists: true)
+        .splitCsv(sep: '\t')
+        .map { row -> row[0] }
+    def ch_pairs_indexed = ch_pairs.map { meta, norm_bam, tum_bam ->
+        [ meta, norm_bam, bamIndex(norm_bam), tum_bam, bamIndex(tum_bam) ]
+    }
+    EXTRACT_SNPS(ch_pairs_indexed.combine(ch_chroms), ch_fasta)
+
+    //
+    // MODULE: Calculate per-SNP BAF, LogR, and LOH for each chromosome of each pair
+    //
+    CALCULATE_LOH(EXTRACT_SNPS.out.tsv)
+
+    //
+    // MODULE: Plot LogR and tumor BAF with LOH regions highlighted, one plot per chromosome
+    //
+    PLOT_LOH(CALCULATE_LOH.out.loh)
+
+/*
     //
     // MODULE: Call variants on the normal sample and keep biallelic heterozygous SNPs
     //
@@ -167,8 +205,13 @@ workflow BAFLOH {
             ]
         }
     )
-    emit:multiqc_report = MULTIQC.out.report.map { _meta, report -> [report] }.toList() // channel: /path/to/multiqc_report.html
-    versions       = ch_versions                 // channel: [ path(versions.yml) ]
+*/
+
+    emit:
+    snps           = EXTRACT_SNPS.out.tsv // channel: [ meta, path(*.snps.tsv) ]
+    loh            = CALCULATE_LOH.out.loh // channel: [ meta, path(*.loh.tsv) ]
+    loh_plot       = PLOT_LOH.out.plot     // channel: [ meta, path(*.loh_plot.png) ]
+    multiqc_report = channel.empty()       // MultiQC is disabled while only EXTRACT_SNPS, CALCULATE_LOH, and PLOT_LOH run
 }
 
 /*
